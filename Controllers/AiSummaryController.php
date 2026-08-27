@@ -19,7 +19,7 @@ final class FreshExtension_AiSummary_Controller extends Minz_ActionController {
 
 	private int $requestTimeout = AiSummaryExtension::TIMEOUT_DEFAULT;
 
-	private const MAX_CONTENT_LENGTH = 12000;
+	private const MAX_CONTENT_LENGTH = 50000;
 
 	private const MIN_CONTENT_LENGTH = 200;
 
