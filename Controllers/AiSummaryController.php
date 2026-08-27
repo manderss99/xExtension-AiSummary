@@ -23,6 +23,9 @@ final class FreshExtension_AiSummary_Controller extends Minz_ActionController {
 
 	private const MIN_CONTENT_LENGTH = 200;
 
+	/** Set to false to only fetch the original page when the feed excerpt is very short. */
+	private const ALWAYS_FETCH_FULL_ARTICLE = true;
+
 	private const DEFAULT_PROMPT = <<<'PROMPT'
 Based on the following requirements, please analyze the article and produce the output that includes a concise summary, key takeaways, and additional contextual insights. The output language should be {language}. Use clear, accessible, and natural phrasing suitable for general readers.
 
@@ -121,8 +124,8 @@ PROMPT;
 
 		$content = $this->extractText($entry->content());
 
-		// If RSS content is too short, fetch the full article from the original URL
-		if (mb_strlen($content) < self::MIN_CONTENT_LENGTH) {
+		// Feeds usually ship a truncated teaser; fetch the original page and keep the longer text
+		if (self::ALWAYS_FETCH_FULL_ARTICLE || mb_strlen($content) < self::MIN_CONTENT_LENGTH) {
 			$link = $entry->link();
 			if ($link !== '') {
 				$statusMsg = json_encode(['message' => 'Fetching full article…']);
@@ -130,7 +133,7 @@ PROMPT;
 					$this->sendEvent('status', $statusMsg);
 				}
 				$fetched = $this->fetchArticleContent($link);
-				if ($fetched !== '') {
+				if (mb_strlen($fetched) >= self::MIN_CONTENT_LENGTH && mb_strlen($fetched) > mb_strlen($content)) {
 					$content = $fetched;
 				}
 			}
