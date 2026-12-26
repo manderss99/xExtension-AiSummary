@@ -29,6 +29,9 @@ final class FreshExtension_AiSummary_Controller extends Minz_ActionController {
 	/** Why the last fetchArticleContent() call returned nothing; empty on success. */
 	private string $fetchError = '';
 
+	/** Status, size and headers of the last fetched page, for the log. */
+	private string $fetchDetails = '';
+
 	/** Set to false to only fetch the original page when the feed excerpt is very short. */
 	private const ALWAYS_FETCH_FULL_ARTICLE = true;
 
@@ -141,6 +144,14 @@ PROMPT;
 					$this->sendEvent('status', $statusMsg);
 				}
 				$fetched = $this->fetchArticleContent($link);
+				if ($fetched === '' && $this->isRetryable()) {
+					// Sites sometimes answer once with an empty or bot-check page
+					sleep(1);
+					$fetched = $this->fetchArticleContent($link);
+				}
+				if ($fetched === '' && class_exists('Minz_Log')) {
+					Minz_Log::warning('AiSummary: ' . $this->fetchError . ' [' . $link . '] ' . $this->fetchDetails);
+				}
 				if (mb_strlen($fetched) >= self::MIN_CONTENT_LENGTH && mb_strlen($fetched) > mb_strlen($content)) {
 					$content = $fetched;
 					$usedFullArticle = true;
@@ -222,6 +233,10 @@ PROMPT;
 				$this->sendEvent('error', $errorMsg);
 			}
 		}
+	}
+
+	private function isRetryable(): bool {
+		return !str_starts_with($this->fetchError, 'HTTP 4') && $this->fetchError !== 'unsupported link';
 	}
 
 	private function describeSource(bool $usedFullArticle, int $length, string $fallbackReason): string {
@@ -462,6 +477,7 @@ PROMPT;
 
 	private function fetchArticleContent(string $url): string {
 		$this->fetchError = '';
+		$this->fetchDetails = '';
 		$scheme = parse_url($url, PHP_URL_SCHEME);
 		if (!in_array($scheme, ['http', 'https'], true)) {
 			$this->fetchError = 'unsupported link';
@@ -474,7 +490,14 @@ PROMPT;
 			return '';
 		}
 
+		$notableHeaders = [];
 		curl_setopt_array($ch, [
+			CURLOPT_HEADERFUNCTION => function ($ch, string $header) use (&$notableHeaders): int {
+				if (preg_match('/^(server|content-type|location|x-cache|x-amzn-waf-action|cf-mitigated):/i', $header) === 1) {
+					$notableHeaders[] = trim($header);
+				}
+				return strlen($header);
+			},
 			CURLOPT_RETURNTRANSFER => true,
 			CURLOPT_FOLLOWLOCATION => true,
 			CURLOPT_MAXREDIRS => 5,
@@ -488,6 +511,8 @@ PROMPT;
 		$httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
 		$curlError = curl_error($ch);
 		unset($ch);
+		$this->fetchDetails = 'HTTP ' . $httpCode . ', ' . (is_string($html) ? strlen($html) : 0) . ' bytes; '
+			. implode('; ', $notableHeaders);
 
 		if (!is_string($html) || $httpCode >= 400 || $html === '') {
 			$this->fetchError = $httpCode >= 400
@@ -496,7 +521,13 @@ PROMPT;
 			return '';
 		}
 
-		return $this->extractReadableText($html);
+		$text = $this->extractReadableText($html);
+		if ($text === '') {
+			$this->fetchError = 'page had no readable text (HTTP ' . $httpCode . ', ' . number_format(strlen($html)) . ' bytes)';
+			$this->fetchDetails .= '; regex: ' . preg_last_error_msg()
+				. '; start: ' . mb_substr((string) preg_replace('/\s+/', ' ', mb_scrub($html, 'UTF-8')), 0, 300);
+		}
+		return $text;
 	}
 
 	private function extractReadableText(string $html): string {

@@ -423,6 +423,21 @@ final class AiSummaryControllerTest extends TestCase {
 		);
 	}
 
+	public function testOnlyTemporaryFetchErrorsAreRetried(): void {
+		$error = new \ReflectionProperty(FreshExtension_AiSummary_Controller::class, 'fetchError');
+		$ref = new \ReflectionMethod(FreshExtension_AiSummary_Controller::class, 'isRetryable');
+		$expected = [
+			'page had no readable text (HTTP 202, 2,011 bytes)' => true,
+			'HTTP 503' => true,
+			'HTTP 403' => false,
+			'unsupported link' => false,
+		];
+		foreach ($expected as $message => $retry) {
+			$error->setValue($this->controller, $message);
+			self::assertSame($retry, $ref->invoke($this->controller), $message);
+		}
+	}
+
 	// ── Helpers ──
 
 	private function captureOutput(callable $fn): string {
