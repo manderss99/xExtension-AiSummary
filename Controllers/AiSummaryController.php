@@ -524,30 +524,79 @@ PROMPT;
 		$text = $this->extractReadableText($html);
 		if ($text === '') {
 			$this->fetchError = 'page had no readable text (HTTP ' . $httpCode . ', ' . number_format(strlen($html)) . ' bytes)';
-			$this->fetchDetails .= '; regex: ' . preg_last_error_msg()
-				. '; start: ' . mb_substr((string) preg_replace('/\s+/', ' ', mb_scrub($html, 'UTF-8')), 0, 300);
+			$this->fetchDetails .= '; start: ' . mb_substr((string) preg_replace('/\s+/', ' ', mb_scrub($html, 'UTF-8')), 0, 300);
 		}
 		return $text;
 	}
 
+	/**
+	 * Uses an HTML parser rather than regexes: FreshRSS lowers pcre.backtrack_limit to 10000,
+	 * which makes patterns spanning a whole <script> or <article> fail on ordinary pages.
+	 */
 	private function extractReadableText(string $html): string {
-		// Remove script, style, nav, header, footer, aside tags and their content
-		$html = (string) preg_replace(
-			'#<\s*(script|style|nav|header|footer|aside|noscript)\b[^>]*>.*?</\s*\1\s*>#is',
-			'',
-			$html,
-		);
-
-		// Try to find <article> or <main> content first
-		if (preg_match('#<\s*article\b[^>]*>(.*?)</\s*article\s*>#is', $html, $matches)) {
-			$html = $matches[1];
-		} elseif (preg_match('#<\s*main\b[^>]*>(.*?)</\s*main\s*>#is', $html, $matches)) {
-			$html = $matches[1];
-		} elseif (preg_match('#<\s*div\b[^>]*(?:class|id)\s*=\s*["\'][^"\']*(?:content|article|post|entry|body)[^"\']*["\'][^>]*>(.*?)</\s*div\s*>#is', $html, $matches)) {
-			$html = $matches[1];
+		if (!mb_check_encoding($html, 'UTF-8')) {
+			$html = mb_convert_encoding($html, 'UTF-8', 'Windows-1252');
+		}
+		if (trim($html) === '') {
+			return '';
 		}
 
-		return $this->extractText($html);
+		$doc = new \DOMDocument();
+		$previous = libxml_use_internal_errors(true);
+		$loaded = $doc->loadHTML('<?xml encoding="UTF-8">' . $html, LIBXML_NONET);
+		libxml_clear_errors();
+		libxml_use_internal_errors($previous);
+		if (!$loaded) {
+			return '';
+		}
+
+		$xpath = new \DOMXPath($doc);
+		$junk = $xpath->query('//script|//style|//nav|//header|//footer|//aside|//noscript|//template');
+		if ($junk !== false) {
+			foreach (iterator_to_array($junk) as $node) {
+				if ($node instanceof \DOMNode) {
+					$node->parentNode?->removeChild($node);
+				}
+			}
+		}
+
+		$divConditions = [];
+		foreach (['content', 'article', 'post', 'entry', 'body'] as $word) {
+			$divConditions[] = "contains(@class, '$word') or contains(@id, '$word')";
+		}
+		$candidates = ['//article', '//main', '//div[' . implode(' or ', $divConditions) . ']'];
+
+		// Take the longest match, since pages also use <article> for teaser cards
+		$best = '';
+		foreach ($candidates as $query) {
+			$text = $this->longestText($doc, $xpath, $query);
+			if (mb_strlen($text) >= self::MIN_CONTENT_LENGTH) {
+				return $text;
+			}
+			if ($best === '') {
+				$best = $text;
+			}
+		}
+		return $best !== '' ? $best : $this->longestText($doc, $xpath, '//body');
+	}
+
+	private function longestText(\DOMDocument $doc, \DOMXPath $xpath, string $query): string {
+		$longest = null;
+		$length = -1;
+		$nodes = $xpath->query($query);
+		if ($nodes !== false) {
+			foreach ($nodes as $node) {
+				if (!$node instanceof \DOMNode) {
+					continue;
+				}
+				$nodeLength = strlen(trim($node->textContent));
+				if ($nodeLength > $length) {
+					$longest = $node;
+					$length = $nodeLength;
+				}
+			}
+		}
+		return $longest === null ? '' : $this->extractText((string) $doc->saveHTML($longest));
 	}
 
 	/**

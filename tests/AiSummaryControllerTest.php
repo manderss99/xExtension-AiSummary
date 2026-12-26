@@ -338,6 +338,25 @@ final class AiSummaryControllerTest extends TestCase {
 		self::assertStringContainsString('Post body', $result);
 	}
 
+	public function testExtractReadableTextWorksWithFreshRssRegexLimits(): void {
+		$ref = new \ReflectionMethod(FreshExtension_AiSummary_Controller::class, 'extractReadableText');
+		$html = '<html><body><script>' . str_repeat('var a = "<b>x</b>"; ', 5000) . '</script>'
+			. '<article class="card">Teaser</article>'
+			. '<article><p>' . str_repeat('Real åäö text. ', 5000) . '</p></article></body></html>';
+		$backtrack = (string) ini_get('pcre.backtrack_limit');
+		$recursion = (string) ini_get('pcre.recursion_limit');
+		// The values FreshRSS sets in FreshRSS_SystemConfiguration::init()
+		ini_set('pcre.backtrack_limit', '10000');
+		ini_set('pcre.recursion_limit', '100');
+		try {
+			$result = $ref->invoke($this->controller, $html);
+		} finally {
+			ini_set('pcre.backtrack_limit', $backtrack);
+			ini_set('pcre.recursion_limit', $recursion);
+		}
+		self::assertSame(trim(str_repeat('Real åäö text. ', 5000)), $result);
+	}
+
 	// ── Content fallback to URL ──
 
 	public function testMinContentLengthConstant(): void {
