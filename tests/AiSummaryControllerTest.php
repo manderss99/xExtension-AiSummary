@@ -390,6 +390,39 @@ final class AiSummaryControllerTest extends TestCase {
 		);
 	}
 
+	// ── Source line ──
+
+	public function testDescribeSource(): void {
+		$ref = new \ReflectionMethod(FreshExtension_AiSummary_Controller::class, 'describeSource');
+		self::assertSame('Source: full article (8,091 characters)', $ref->invoke($this->controller, true, 8091, ''));
+		self::assertSame(
+			'Source: full article (60,000 characters, cut to 50,000)',
+			$ref->invoke($this->controller, true, 60000, ''),
+		);
+		self::assertSame(
+			'Source: feed text (126 characters) – fetch failed: HTTP 403',
+			$ref->invoke($this->controller, false, 126, 'fetch failed: HTTP 403'),
+		);
+	}
+
+	public function testSourceEventReportsFallback(): void {
+		$entry = new FreshRSS_Entry('42', 'Test', '<p>Short</p>', 'ftp://example.com/article');
+		FreshRSS_EntryDAO::addEntry('42', $entry);
+		Minz_Request::setParam('id', '42');
+		FreshRSS_Context::$user_conf->ai_summary_provider = 'openai';
+		FreshRSS_Context::$user_conf->ai_summary_api_key = 'sk-test';
+
+		$events = $this->parseSSEEvents($this->captureOutput(fn () => $this->controller->summarizeAction()));
+		$sources = array_values(array_filter($events, fn ($e) => $e['event'] === 'source'));
+
+		self::assertCount(1, $sources);
+		self::assertTrue($sources[0]['data']['fallback']);
+		self::assertSame(
+			'Source: feed text (5 characters) – fetch failed: unsupported link',
+			$sources[0]['data']['message'],
+		);
+	}
+
 	// ── Helpers ──
 
 	private function captureOutput(callable $fn): string {

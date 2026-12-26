@@ -23,6 +23,12 @@ final class FreshExtension_AiSummary_Controller extends Minz_ActionController {
 
 	private const MIN_CONTENT_LENGTH = 200;
 
+	/** Thinking tokens count against this limit too, so leave room for the summary itself. */
+	private const ANTHROPIC_MAX_TOKENS = 4096;
+
+	/** Why the last fetchArticleContent() call returned nothing; empty on success. */
+	private string $fetchError = '';
+
 	/** Set to false to only fetch the original page when the feed excerpt is very short. */
 	private const ALWAYS_FETCH_FULL_ARTICLE = true;
 
@@ -123,6 +129,8 @@ PROMPT;
 		$this->beginStreaming();
 
 		$content = $this->extractText($entry->content());
+		$usedFullArticle = false;
+		$fallbackReason = '';
 
 		// Feeds usually ship a truncated teaser; fetch the original page and keep the longer text
 		if (self::ALWAYS_FETCH_FULL_ARTICLE || mb_strlen($content) < self::MIN_CONTENT_LENGTH) {
@@ -135,8 +143,23 @@ PROMPT;
 				$fetched = $this->fetchArticleContent($link);
 				if (mb_strlen($fetched) >= self::MIN_CONTENT_LENGTH && mb_strlen($fetched) > mb_strlen($content)) {
 					$content = $fetched;
+					$usedFullArticle = true;
+				} elseif ($this->fetchError !== '') {
+					$fallbackReason = 'fetch failed: ' . $this->fetchError;
+				} else {
+					$fallbackReason = 'original page gave only ' . number_format(mb_strlen($fetched)) . ' characters';
 				}
+			} else {
+				$fallbackReason = 'entry has no link';
 			}
+		}
+
+		$sourceMsg = json_encode([
+			'message' => $this->describeSource($usedFullArticle, mb_strlen($content), $fallbackReason),
+			'fallback' => $fallbackReason !== '',
+		], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+		if (is_string($sourceMsg)) {
+			$this->sendEvent('source', $sourceMsg);
 		}
 
 		$content = mb_substr($content, 0, self::MAX_CONTENT_LENGTH);
@@ -199,6 +222,16 @@ PROMPT;
 				$this->sendEvent('error', $errorMsg);
 			}
 		}
+	}
+
+	private function describeSource(bool $usedFullArticle, int $length, string $fallbackReason): string {
+		$message = ($usedFullArticle ? 'Source: full article' : 'Source: feed text')
+			. ' (' . number_format($length) . ' characters';
+		if ($length > self::MAX_CONTENT_LENGTH) {
+			$message .= ', cut to ' . number_format(self::MAX_CONTENT_LENGTH);
+		}
+		$message .= ')';
+		return $fallbackReason !== '' ? $message . ' – ' . $fallbackReason : $message;
 	}
 
 	private function beginStreaming(): void {
@@ -284,7 +317,7 @@ PROMPT;
 	private function callAnthropic(string $apiKey, string $model, string $systemPrompt, string $userPrompt): void {
 		$payload = [
 			'model' => $model,
-			'max_tokens' => 1024,
+			'max_tokens' => self::ANTHROPIC_MAX_TOKENS,
 			'stream' => true,
 			'messages' => [
 				['role' => 'user', 'content' => $userPrompt],
@@ -428,13 +461,16 @@ PROMPT;
 	}
 
 	private function fetchArticleContent(string $url): string {
+		$this->fetchError = '';
 		$scheme = parse_url($url, PHP_URL_SCHEME);
 		if (!in_array($scheme, ['http', 'https'], true)) {
+			$this->fetchError = 'unsupported link';
 			return '';
 		}
 
 		$ch = curl_init($url);
 		if ($ch === false) {
+			$this->fetchError = 'could not start request';
 			return '';
 		}
 
@@ -450,9 +486,13 @@ PROMPT;
 
 		$html = curl_exec($ch);
 		$httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+		$curlError = curl_error($ch);
 		unset($ch);
 
 		if (!is_string($html) || $httpCode >= 400 || $html === '') {
+			$this->fetchError = $httpCode >= 400
+				? 'HTTP ' . $httpCode
+				: ($curlError !== '' ? $curlError : 'empty response');
 			return '';
 		}
 

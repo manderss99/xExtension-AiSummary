@@ -166,6 +166,12 @@
 			var currentEvent = '';
 			var fullText = '';
 			var summaryDiv = null;
+			var sourceLine = null;
+
+			// Replace the panel contents but keep the source line on top
+			function setPanel(node) {
+				contentDiv.replaceChildren(...(sourceLine ? [sourceLine, node] : [node]));
+			}
 
 			function processLine(line) {
 				if (line.indexOf('event: ') === 0) {
@@ -175,14 +181,20 @@
 					try { data = JSON.parse(line.substring(6)); } catch (ex) { return; }
 
 					if (currentEvent === 'status') {
-						contentDiv.innerHTML = '<p class="ai-summary-placeholder">' + escapeHtml(data.message) + '</p>';
+						var placeholder = document.createElement('p');
+						placeholder.className = 'ai-summary-placeholder';
+						placeholder.textContent = data.message;
+						setPanel(placeholder);
 						summaryDiv = null;
+					} else if (currentEvent === 'source') {
+						sourceLine = document.createElement('p');
+						sourceLine.className = 'ai-summary-source' + (data.fallback ? ' ai-summary-source-fallback' : '');
+						sourceLine.textContent = (data.fallback ? '⚠ ' : '') + data.message;
 					} else if (currentEvent === 'chunk') {
 						if (!summaryDiv) {
 							summaryDiv = document.createElement('div');
 							summaryDiv.className = 'ai-summary-text ai-summary-streaming';
-							contentDiv.innerHTML = '';
-							contentDiv.appendChild(summaryDiv);
+							setPanel(summaryDiv);
 						}
 						fullText += data.text;
 						summaryDiv.innerHTML = formatSummary(fullText);
